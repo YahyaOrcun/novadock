@@ -91,6 +91,9 @@ input:focus { border-color: var(--accent); }
 .inline { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 .inline input { width: 240px; }
 .range { width: 200px; accent-color: var(--accent); }
+.sel { background: rgba(255, 255, 255, .05); border: 1px solid var(--border); color: var(--fg); border-radius: 9px; padding: 8px 10px; font: inherit; font-size: 13px; outline: none; min-width: 220px; cursor: pointer; }
+.sel:focus { border-color: var(--accent); }
+.sel option { background: var(--card2); color: var(--fg); }
 
 .btn { border: 1px solid var(--border); background: rgba(255, 255, 255, .05); color: var(--fg); padding: 9px 14px; border-radius: 9px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
 .btn:hover { background: rgba(255, 255, 255, .09); }

@@ -3,9 +3,12 @@ const api = window.nova;
 let S = null;
 
 const WIDGET_META = {
-  start: { name: 'Başlat', desc: 'Başlat menüsü ve Windows hızlı ayarlar düğmeleri', ic: '⊞' },
+  start: { name: 'Başlat', desc: 'Başlat, arama, görev görünümü, hızlı ayarlar ve bildirimler', ic: '⊞' },
+  desktop: { name: 'Masaüstünü göster', desc: 'En sağdaki ince şerit; tıklayınca tüm pencereler küçülür', ic: '▕' },
   quick: { name: 'Wi-Fi ve ses', desc: 'Ağ durumu, ses seviyesi ve sessize alma', ic: '📶' },
   apps: { name: 'Uygulamalar', desc: 'Sabitlenmiş uygulama simgeleri', ic: '⬚' },
+  stack: { name: 'Yığın', desc: 'İndirilenler klasörü; son dosyalar ızgarada, sürükleyerek dışarı taşı', ic: '🗂' },
+  trash: { name: 'Çöp Kutusu', desc: 'Dosya bırak: çöpe at · Uygulama bırak: dock\'tan kaldır', ic: '🗑' },
   spotify: { name: 'Spotify', desc: 'Çalan şarkı ve oynatma kontrolleri', ic: '♫' },
   ai: { name: 'AI Kullanımı', desc: 'Claude Code token penceresi, API harcaması', ic: '✦' },
   timer: { name: 'Odak zamanlayıcı', desc: 'Pomodoro; bitince bildirim', ic: '⏱' },
@@ -53,10 +56,13 @@ function bindAll() {
         }
         update(patch);
       });
+    } else if (el.tagName === 'SELECT') {
+      if (el.dataset.bind.startsWith('hotCorners.')) el.innerHTML = CORNER_ACTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+      el.onchange = () => update(patchFor(p, el.value));
     } else if (el.type === 'checkbox') {
       el.onchange = () => update(patchFor(p, el.checked));
     } else if (el.type === 'range') {
-      el.oninput = () => { const o = outFor(p); if (o) o.textContent = el.value; };
+      el.oninput = () => { const o = outFor(p); if (o) o.textContent = fmtOut(p, el.value); };
       el.onchange = () => update(patchFor(p, +el.value));
     } else if (el.type === 'number') {
       el.onchange = () => update(patchFor(p, Math.max(0, +el.value || 0)));
@@ -76,7 +82,13 @@ function bindAll() {
   document.querySelectorAll('[data-url]').forEach(a => a.onclick = e => { e.preventDefault(); api.openUrl(a.dataset.url); });
 }
 
-const outFor = p => ({ height: document.getElementById('h-out'), 'ai.warnAt': document.getElementById('warn-out') })[p];
+const outFor = p => ({
+  height: document.getElementById('h-out'),
+  iconSize: document.getElementById('icon-out'),
+  magnify: document.getElementById('mag-out'),
+  'ai.warnAt': document.getElementById('warn-out')
+})[p];
+const fmtOut = (p, v) => p === 'magnify' ? (+v <= 1.01 ? 'kapalı' : (+v).toFixed(1) + '×') : v;
 
 // ---------------- Çizim ----------------
 function render() {
@@ -84,8 +96,9 @@ function render() {
     const v = getPath(S, el.dataset.bind);
     if (el.classList.contains('seg') || el.classList.contains('styles')) {
       el.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === String(v)));
-    } else if (el.type === 'checkbox') el.checked = !!v;
-    else if (el.type === 'range') { el.value = v; const o = outFor(el.dataset.bind); if (o) o.textContent = v; }
+    } else if (el.tagName === 'SELECT') el.value = v ?? 'none';
+    else if (el.type === 'checkbox') el.checked = !!v;
+    else if (el.type === 'range') { el.value = v; const o = outFor(el.dataset.bind); if (o) o.textContent = fmtOut(el.dataset.bind, v); }
     else if (el.type === 'number' && document.activeElement !== el) el.value = v || 0;
   });
   document.querySelectorAll('[data-show]').forEach(el => { el.hidden = !getPath(S, el.dataset.show); });
@@ -97,7 +110,17 @@ function render() {
   renderWidgets();
   renderSpotify();
   renderPet();
+  document.getElementById('stack-folder').textContent = (S.stack && S.stack.folder) || 'İndirilenler (varsayılan)';
 }
+
+const CORNER_ACTIONS = [
+  ['none', '—  Hiçbir şey'], ['taskview', 'Görev görünümü (Mission Control)'], ['desktop', 'Masaüstünü göster'],
+  ['spotlight', 'Spotlight'], ['start', 'Başlat menüsü'], ['notifications', 'Bildirimler'], ['quick', 'Hızlı ayarlar'],
+  ['lock', 'Ekranı kilitle'], ['displayOff', 'Ekranı kapat']
+];
+
+document.getElementById('stack-pick').onclick = async () => { S = await api.stack.pickFolder(); render(); };
+document.getElementById('stack-reset').onclick = () => update({ stack: { folder: '' } });
 
 const PET_COLORS = {
   cat: [['orange', 'Turuncu tekir', 'linear-gradient(135deg,#f4a259,#d9782f)'], ['gray', 'Gri', 'linear-gradient(135deg,#9aa4ae,#717b86)'],
@@ -158,7 +181,7 @@ async function renderApps(list) {
       <div class="ord"><button data-up="${i}" ${i === 0 ? 'disabled' : ''}>▲</button><button data-down="${i}" ${i === list.length - 1 ? 'disabled' : ''}>▼</button></div>
       <button class="btn danger" data-rm="${i}">Kaldır</button>
     </div>`).join('');
-  const plain = list.map(a => ({ name: a.name, path: a.path }));
+  const plain = list.map(a => ({ name: a.name, path: a.path, iconPath: a.iconPath }));
   const save = async l => renderApps(await api.apps.set(l));
   box.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { const l = [...plain]; l.splice(+b.dataset.rm, 1); save(l); });
   box.querySelectorAll('[data-up]').forEach(b => b.onclick = () => { const i = +b.dataset.up, l = [...plain]; [l[i - 1], l[i]] = [l[i], l[i - 1]]; save(l); });

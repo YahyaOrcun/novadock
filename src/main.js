@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, shell, dialog, Notification, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, shell, dialog, Notification, desktopCapturer, globalShortcut, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const store = require('./store');
@@ -10,7 +10,8 @@ const media = require('./services/media');
 const audio = require('./services/audio');
 const network = require('./services/network');
 const jumplist = require('./services/jumplist');
-const { execFile } = require('child_process');
+const launcher = require('./services/launcher');
+const { execFile, spawn } = require('child_process');
 
 const POPOVER_SPACE = 480; // Dock'un üstünde/altında açılan paneller için şeffaf alan (DIP)
 
@@ -57,6 +58,14 @@ function createDock() {
   dock.once('ready-to-show', () => {
     layoutDock();
     dock.showInactive();
+    // Pencere açılınca/kapanınca/yanıp sönünce dock'u hemen güncelle
+    let t = null;
+    try {
+      win32.hookShell(dock, () => {
+        clearTimeout(t);
+        t = setTimeout(() => dock && !dock.isDestroyed() && dock.webContents.send('windows:changed'), 80);
+      });
+    } catch (e) { console.error('[shellhook]', e.message); }
   });
   dock.on('closed', () => { dock = null; });
 }
@@ -71,7 +80,8 @@ function layoutDock() {
   let rect = null;
   if (s.reserveSpace && win32.isWin) {
     try {
-      rect = win32.reserve(dock, display, s.position, reserveH, onFullscreen);
+      // Otomatik gizlemede Windows'un gizli görev çubuğu gibi sadece 1 px ayır
+      rect = win32.reserve(dock, display, s.position, s.autoHide ? 1 : reserveH, onFullscreen);
     } catch (e) {
       console.error('[appbar]', e);
     }
@@ -93,11 +103,14 @@ function layoutDock() {
   dock.setBounds(bounds);
   dock.webContents.send('dock:layout', {
     position: s.position, layout: s.layout, style: s.style,
-    height: s.height, margin, popover: POPOVER_SPACE
+    height: s.height, margin, popover: POPOVER_SPACE,
+    autoHide: !!s.autoHide, magnify: s.magnify, iconSize: s.iconSize
   });
 }
 
+let fullscreenActive = false;
 function onFullscreen(isFullscreen) {
+  fullscreenActive = !!isFullscreen;
   if (!dock || !dockVisible) return;
   if (isFullscreen) dock.hide();
   else dock.showInactive();
@@ -153,6 +166,154 @@ function createPet() {
   pet.loadFile(path.join(__dirname, 'pet', 'index.html'));
   pet.once('ready-to-show', () => pet && pet.showInactive());
   pet.on('closed', () => { pet = null; });
+}
+
+// ---------------- Spotlight ----------------
+let spot = null;
+const SPOT_W = 720, SPOT_H = 520;
+
+function createSpot() {
+  spot = new BrowserWindow({
+    width: SPOT_W, height: SPOT_H, frame: false, transparent: true, resizable: false, movable: false,
+    minimizable: false, maximizable: false, skipTaskbar: true, hasShadow: false, alwaysOnTop: true,
+    show: false, backgroundColor: '#00000000',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
+  });
+  spot.setAlwaysOnTop(true, 'pop-up-menu');
+  spot.loadFile(path.join(__dirname, 'spotlight', 'index.html'));
+  spot.on('blur', () => hideSpot());
+  spot.on('closed', () => { spot = null; });
+}
+
+function showSpot() {
+  if (!spot) { createSpot(); spot.webContents.once('did-finish-load', showSpot); return; }
+  if (spot.webContents.isLoading()) { spot.webContents.once('did-finish-load', showSpot); return; }
+  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const wa = d.workArea;
+  spot.setBounds({ x: Math.round(wa.x + (wa.width - SPOT_W) / 2), y: Math.round(wa.y + wa.height * 0.16), width: SPOT_W, height: SPOT_H });
+  spot.webContents.send('spot:open', { style: store.get().style });
+  spot.show();
+  spot.focus();
+}
+
+function hideSpot() { if (spot && spot.isVisible()) spot.hide(); }
+function toggleSpot() { if (spot && spot.isVisible()) hideSpot(); else showSpot(); }
+
+// Spotlight / etkin köşeler / komutlar için ortak eylemler
+function runCommand(cmd) {
+  const run = (c, a) => { try { spawn(c, a, { detached: true, stdio: 'ignore' }).unref(); } catch {} };
+  switch (cmd) {
+    case 'lock': run('rundll32.exe', ['user32.dll,LockWorkStation']); break;
+    case 'displayOff': setTimeout(() => win32.displayOff(), 400); break; // fare hareketi hemen uyandırmasın
+    case 'emptyTrash': emptyTrash(); break;
+    case 'trash': run('explorer.exe', ['shell:RecycleBinFolder']); break;
+    case 'toggleDock': toggleDock(); break;
+    case 'settings': openSettings(); break;
+    case 'taskmgr': run('taskmgr.exe', []); break;
+    case 'control': run('control.exe', []); break;
+    case 'spotlight': showSpot(); break;
+    case 'desktop': case 'taskview': case 'start': case 'notifications': case 'quick': win32.shortcut(cmd); break;
+    default: return false;
+  }
+  return true;
+}
+
+// ---------------- Çöp Kutusu ----------------
+function emptyTrash() {
+  return new Promise(resolve => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Clear-RecycleBin -Force -ErrorAction SilentlyContinue'],
+      { windowsHide: true, timeout: 60000 }, () => { broadcast('trash:changed'); resolve(true); });
+  });
+}
+
+// ---------------- Etkin köşeler (macOS Hot Corners) ----------------
+let cornerState = { corner: null, since: 0, fired: false };
+function checkCorners() {
+  const hc = store.get().hotCorners || {};
+  if (!Object.values(hc).some(v => v && v !== 'none')) return;
+  if (fullscreenActive) return; // oyun / tam ekran videoda tetikleme
+  const p = screen.getCursorScreenPoint();
+  const b = screen.getDisplayNearestPoint(p).bounds;
+  const Z = 2;
+  const left = p.x <= b.x + Z, right = p.x >= b.x + b.width - 1 - Z;
+  const top = p.y <= b.y + Z, bottom = p.y >= b.y + b.height - 1 - Z;
+  const corner = top && left ? 'tl' : top && right ? 'tr' : bottom && left ? 'bl' : bottom && right ? 'br' : null;
+  if (corner !== cornerState.corner) { cornerState = { corner, since: Date.now(), fired: false }; return; }
+  // Yanlışlıkla tetiklenmesin: köşede kısa bir süre kal
+  if (corner && !cornerState.fired && Date.now() - cornerState.since >= 180) {
+    cornerState.fired = true;
+    const action = hc[corner];
+    if (action && action !== 'none') runCommand(action);
+  }
+}
+
+// ---------------- Kısayollar ----------------
+function registerHotkeys() {
+  globalShortcut.unregisterAll();
+  const s = store.get();
+  const failed = [];
+  const hk = s.spotlight && s.spotlight.hotkey;
+  if (hk && hk !== 'off') { try { if (!globalShortcut.register(hk, toggleSpot)) failed.push(hk); } catch { failed.push(hk); } }
+  if (s.toggleHotkey && s.toggleHotkey !== 'off') { try { if (!globalShortcut.register(s.toggleHotkey, () => toggleDock())) failed.push(s.toggleHotkey); } catch { failed.push(s.toggleHotkey); } }
+  if (failed.length) notify('Kısayol kullanılamıyor', `${failed.join(', ')} başka bir uygulama tarafından kullanılıyor. Kontrol panelinden farklı bir kısayol seç.`);
+}
+
+// ---------------- Yığın (Stacks) ----------------
+let stackWatcher = null, stackPaths = new Set();
+const THUMB_EXT = /\.(png|jpe?g|gif|webp|bmp|heic)$/i;
+
+function stackFolder() {
+  const f = (store.get().stack || {}).folder;
+  return f && fs.existsSync(f) ? f : app.getPath('downloads');
+}
+
+function watchStack() {
+  try { stackWatcher && stackWatcher.close(); } catch {}
+  stackWatcher = null;
+  let t = null;
+  try {
+    stackWatcher = fs.watch(stackFolder(), () => {
+      clearTimeout(t);
+      t = setTimeout(() => broadcast('stack:changed'), 700);
+    });
+  } catch {}
+}
+
+async function stackIcon(p, dir) {
+  if (!dir && THUMB_EXT.test(p)) {
+    try {
+      const img = await nativeImage.createThumbnailFromPath(p, { width: 128, height: 128 });
+      if (!img.isEmpty()) return img.toDataURL();
+    } catch {}
+  }
+  const ext = path.extname(p).toLowerCase();
+  const key = dir ? 'stack:dir' : /^\.(exe|lnk|ico|url)$/.test(ext) || !ext ? 'stack:' + p : 'stack:' + ext;
+  if (iconCache.has(key)) return iconCache.get(key);
+  let url = null;
+  try { const img = await app.getFileIcon(p, { size: 'large' }); if (!img.isEmpty()) url = img.toDataURL(); } catch {}
+  iconCache.set(key, url);
+  return url;
+}
+
+async function stackList(limit = 15) {
+  const folder = stackFolder();
+  let items = [];
+  try {
+    items = fs.readdirSync(folder, { withFileTypes: true })
+      .filter(d => !d.name.startsWith('.') && !/^desktop\.ini$/i.test(d.name) && !/\.(crdownload|part|tmp|download)$/i.test(d.name))
+      .map(d => {
+        const p = path.join(folder, d.name);
+        try { const st = fs.statSync(p); return { path: p, name: d.name, dir: d.isDirectory(), time: Math.max(st.birthtimeMs || 0, st.mtimeMs || 0) }; } catch { return null; }
+      })
+      .filter(Boolean).sort((a, b) => b.time - a.time);
+  } catch {}
+  const total = items.length;
+  items = items.slice(0, limit);
+  stackPaths = new Set(items.map(i => i.path));
+  return {
+    folder, name: path.basename(folder), total,
+    items: await Promise.all(items.map(async i => ({ ...i, icon: await stackIcon(i.path, i.dir) })))
+  };
 }
 
 // ---------------- Windows görev çubuğu ----------------
@@ -243,8 +404,20 @@ function resolveShortcut(p) {
   return out;
 }
 
+const IMAGE_EXT = /\.(png|jpe?g|ico|bmp|gif)$/i;
+
 async function iconFor(p) {
   if (iconCache.has(p)) return iconCache.get(p);
+  // Kullanıcının seçtiği resim dosyası
+  if (IMAGE_EXT.test(p)) {
+    let url = null;
+    try {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) url = img.resize({ width: 64, height: 64, quality: 'best' }).toDataURL();
+    } catch {}
+    iconCache.set(p, url);
+    return url;
+  }
   let target = p;
   if (process.platform === 'win32' && p.toLowerCase().endsWith('.lnk')) {
     const r = resolveShortcut(p);
@@ -271,7 +444,20 @@ function targetExe(p) {
 
 async function pinnedWithIcons() {
   const list = store.get().pinnedApps || [];
-  return Promise.all(list.map(async a => ({ ...a, exe: targetExe(a.path), icon: await iconFor(a.path) })));
+  return Promise.all(list.map(async a => {
+    const custom = a.iconPath && fs.existsSync(a.iconPath) ? await iconFor(a.iconPath) : null;
+    return { ...a, exe: targetExe(a.path), icon: custom || await iconFor(a.path), custom: !!custom };
+  }));
+}
+
+function updatePinned(p, fn) {
+  const list = store.get().pinnedApps || [];
+  const a = list.find(x => x.path === p);
+  if (!a) return false;
+  fn(a);
+  store.update({ pinnedApps: list });
+  broadcast('settings:changed', store.publicSettings());
+  return true;
 }
 
 // Microsoft Store uygulamaları (WindowsApps) için paket logosunu bul
@@ -412,9 +598,90 @@ function registerIpc() {
     }
     layoutDock();
     if (patch.pet) createPet();
+    if (patch.spotlight || patch.toggleHotkey !== undefined) registerHotkeys();
+    if (patch.stack) { watchStack(); setTimeout(() => broadcast('stack:changed'), 50); }
     broadcast('settings:changed', next);
     return next;
   });
+
+  // Spotlight
+  let lastSpot = new Map();
+  ipcMain.handle('spot:query', async (_e, q) => {
+    const s = store.get();
+    let recent = [];
+    try { recent = jumplist.recentItems().slice(0, 60); } catch {}
+    const res = launcher.query(String(q || '').slice(0, 200), s.launcherUsage || {}, recent);
+    lastSpot = new Map(res.map(r => [r.id, r]));
+    return Promise.all(res.map(async r => {
+      let icon = null;
+      if (r.kind === 'app') icon = await iconFor(r.path);
+      else if (r.kind === 'file' || r.kind === 'folder') icon = await stackIcon(r.path, r.kind === 'folder');
+      return { id: r.id, kind: r.kind, title: r.title, sub: r.sub, icon };
+    }));
+  });
+  ipcMain.handle('spot:run', (_e, id, reveal) => {
+    const r = lastSpot.get(id);
+    if (!r) return false;
+    hideSpot();
+    if (r.kind !== 'calc' && r.kind !== 'web') {
+      const usage = { ...(store.get().launcherUsage || {}) };
+      usage[r.id] = (usage[r.id] || 0) + 1;
+      const keys = Object.keys(usage);
+      if (keys.length > 400) for (const k of keys.sort((a, b) => usage[a] - usage[b]).slice(0, 100)) delete usage[k];
+      store.update({ launcherUsage: usage });
+    }
+    switch (r.kind) {
+      case 'app': if (reveal) shell.showItemInFolder(r.path); else shell.openPath(r.path); break;
+      case 'uwp': spawn('explorer.exe', ['shell:AppsFolder\\' + r.appId], { detached: true, stdio: 'ignore' }).unref(); break;
+      case 'file': case 'folder': if (reveal) shell.showItemInFolder(r.path); else shell.openPath(r.path); break;
+      case 'setting': shell.openExternal(r.uri); break;
+      case 'cmd': runCommand(r.cmd); break;
+      case 'calc': clipboard.writeText(r.value); break;
+      case 'web': shell.openExternal('https://www.google.com/search?q=' + encodeURIComponent(r.q)); break;
+    }
+    return true;
+  });
+  ipcMain.handle('spot:hide', () => hideSpot());
+  ipcMain.handle('spot:show', () => showSpot());
+
+  // Yığın
+  ipcMain.handle('stack:list', () => stackList());
+  ipcMain.handle('stack:open', (_e, p) => { if (stackPaths.has(p)) shell.openPath(p); });
+  ipcMain.handle('stack:reveal', (_e, p) => { if (stackPaths.has(p)) shell.showItemInFolder(p); });
+  ipcMain.handle('stack:openFolder', () => shell.openPath(stackFolder()));
+  ipcMain.handle('stack:pickFolder', async () => {
+    const r = await dialog.showOpenDialog(settingsWin || undefined, { title: 'Yığın klasörü seç', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return store.publicSettings();
+    store.update({ stack: { folder: r.filePaths[0] } });
+    watchStack();
+    const next = store.publicSettings();
+    broadcast('settings:changed', next);
+    broadcast('stack:changed');
+    return next;
+  });
+  // Dosyayı yığından dışarı sürükle (macOS gibi): masaüstüne, e-postaya, başka bir klasöre…
+  ipcMain.on('stack:drag', async (e, p) => {
+    if (!stackPaths.has(p)) return;
+    let icon = null;
+    try { icon = await app.getFileIcon(p, { size: 'normal' }); } catch {}
+    if (!icon || icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.png')).resize({ width: 32, height: 32 });
+    try { e.sender.startDrag({ file: p, icon }); } catch {}
+  });
+
+  // Çöp Kutusu
+  ipcMain.handle('trash:info', () => win32.trashInfo());
+  ipcMain.handle('trash:open', () => runCommand('trash'));
+  ipcMain.handle('trash:empty', () => emptyTrash());
+  ipcMain.handle('trash:put', async (_e, paths) => {
+    let n = 0;
+    for (const p of (paths || []).map(String)) {
+      if (!path.isAbsolute(p) || !fs.existsSync(p) || path.parse(p).root === p) continue; // sürücü köküne izin yok
+      try { await shell.trashItem(p); n++; } catch {}
+    }
+    broadcast('trash:changed');
+    return n;
+  });
+  ipcMain.handle('cmd:run', (_e, c) => ['spotlight', 'taskview', 'desktop'].includes(c) && runCommand(c));
 
   // Evcil hayvan
   ipcMain.handle('pet:config', () => store.get().pet);
@@ -585,8 +852,45 @@ function registerIpc() {
     broadcast('settings:changed', store.publicSettings());
     return { count: files.length };
   });
+  // Simge düzenleme
+  ipcMain.handle('apps:rename', (_e, p, name) => updatePinned(p, a => { a.name = String(name || '').trim().slice(0, 60) || nameFromPath(p); }));
+  ipcMain.handle('apps:pickIcon', async (_e, p) => {
+    if (!(store.get().pinnedApps || []).some(a => a.path === p)) return false;
+    const r = await dialog.showOpenDialog({
+      title: 'Simge seç',
+      properties: ['openFile'],
+      filters: [{ name: 'Simge ya da resim', extensions: ['png', 'ico', 'jpg', 'jpeg', 'bmp', 'gif', 'exe', 'dll', 'lnk'] }]
+    });
+    if (r.canceled || !r.filePaths[0]) return false;
+    iconCache.delete(r.filePaths[0]);
+    return updatePinned(p, a => { a.iconPath = r.filePaths[0]; });
+  });
+  ipcMain.handle('apps:resetIcon', (_e, p) => updatePinned(p, a => { delete a.iconPath; }));
+
+  // Dosyayı simgenin üstüne bırak: o uygulamayla aç
+  ipcMain.handle('apps:openWith', (_e, exe, files) => {
+    if (!allowedExe(exe) || !/\.exe$/i.test(exe)) return false;
+    const list = (files || []).map(String).filter(f => fs.existsSync(f));
+    if (!list.length) return false;
+    try {
+      const { spawn } = require('child_process');
+      spawn(exe, list, { detached: true, stdio: 'ignore', cwd: path.dirname(list[0]) }).unref();
+      return true;
+    } catch { return false; }
+  });
+  // Dock'un boş yerine .exe / .lnk bırak: sabitle
+  ipcMain.handle('apps:pinPaths', (_e, paths) => {
+    const ok = (paths || []).map(String).filter(p => /\.(exe|lnk|url)$/i.test(p) && fs.existsSync(p));
+    if (ok.length) { addApps(ok); broadcast('settings:changed', store.publicSettings()); }
+    return ok.length;
+  });
+
   ipcMain.handle('apps:set', (_e, list) => {
-    const clean = (list || []).map(a => ({ name: String(a.name || ''), path: String(a.path || '') })).filter(a => a.path);
+    const clean = (list || []).map(a => {
+      const o = { name: String(a.name || ''), path: String(a.path || '') };
+      if (typeof a.iconPath === 'string' && a.iconPath) o.iconPath = a.iconPath;
+      return o;
+    }).filter(a => a.path);
     store.update({ pinnedApps: clean });
     broadcast('settings:changed', store.publicSettings());
     return pinnedWithIcons();
@@ -603,6 +907,11 @@ app.whenReady().then(() => {
   createDock();
   createTray();
   createPet();
+  createSpot();
+  registerHotkeys();
+  watchStack();
+  setTimeout(() => { try { launcher.warm(); } catch (e) { console.error('[launcher]', e.message); } }, 2500);
+  setInterval(checkCorners, 90);
   screen.on('display-metrics-changed', () => layoutDock());
   screen.on('display-added', () => layoutDock());
   screen.on('display-removed', () => { layoutDock(); createPet(); });
@@ -619,8 +928,11 @@ app.whenReady().then(() => {
 app.on('window-all-closed', e => e.preventDefault()); // tray'de çalışmaya devam et
 
 function cleanup() {
+  try { globalShortcut.unregisterAll(); } catch {}
+  try { stackWatcher && stackWatcher.close(); } catch {}
   try { media.stop(); } catch {}
   try { audio.stop(); } catch {}
+  try { win32.unhookShell(); } catch {}
   try { win32.release(); } catch {}
   restoreTaskbar();
 }

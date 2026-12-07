@@ -113,4 +113,4 @@ function launch(exe, args = []) {
   } catch { shell.openPath(exe); }
 }
 
-module.exports = { tasksFor, friendlyName, recentFor, runTask, launch };
+module.exports = { tasksFor, friendlyName, recentFor, recentItems, runTask, launch };

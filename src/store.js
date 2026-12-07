@@ -10,20 +10,26 @@ const DEFAULTS = {
   style: 'glass',              // 'glass' | 'midnight' | 'white' | 'black'
   height: 56,
   reserveSpace: true,          // Ekranda taskbar gibi yer ayır (pencereler altına girmez)
+  autoHide: false,             // Dock kenara çekilir, fare kenara gelince çıkar
+  magnify: 1.5,                // Simgelerin üstüne gelince büyüme oranı (1 = kapalı)
+  iconSize: 28,                // Uygulama simgesi boyutu (px)
   taskbarMode: 'hide',     // Windows görev çubuğu: 'none' | 'autohide' | 'hide'
   launchAtStartup: false,
   widgets: [
     { id: 'start', enabled: true },
     { id: 'apps', enabled: true },
+    { id: 'stack', enabled: true },
+    { id: 'trash', enabled: true },
     { id: 'spotify', enabled: true },
     { id: 'ai', enabled: true },
     { id: 'timer', enabled: true },
     { id: 'quick', enabled: true },
     { id: 'system', enabled: true },
     { id: 'clock', enabled: true },
-    { id: 'power', enabled: true }
+    { id: 'power', enabled: true },
+    { id: 'desktop', enabled: true }
   ],
-  pinnedApps: [],              // [{ name, path }]
+  pinnedApps: [],              // [{ name, path, iconPath? }]
   showOpenWindows: true,       // Açık pencereleri de dock'ta göster
   spotify: { mode: 'local', clientId: '' },   // 'local' | 'api'
   ai: {
@@ -35,6 +41,11 @@ const DEFAULTS = {
     warnAt: 80                 // % — bu orana gelince uyarı ver
   },
   timerMinutes: 25,
+  spotlight: { hotkey: 'Alt+Space' },          // 'Alt+Space' | 'Control+Space' | 'off'
+  launcherUsage: {},                           // Spotlight: { sonuç id: açılma sayısı }
+  stack: { folder: '' },                       // Yığın klasörü ('' = İndirilenler)
+  hotCorners: { tl: 'none', tr: 'none', bl: 'none', br: 'none' },
+  toggleHotkey: 'Control+Alt+D',               // Dock'u gizle/göster kısayolu
   pet: { type: 'cat', color: 'orange', x: null, y: null }
 };
 

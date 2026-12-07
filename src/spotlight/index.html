@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>NovaDock Spotlight</title>
+  <link rel="stylesheet" href="spotlight.css">
+</head>
+<body data-style="glass">
+  <div class="panel" id="panel">
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="q" type="text" placeholder="Uygulama, dosya, ayar ara ya da hesapla…" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="results" id="results"></div>
+    <div class="foot" id="foot"><span><kbd>↑</kbd><kbd>↓</kbd> seç</span><span><kbd>Enter</kbd> aç</span><span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> klasörde göster</span><span><kbd>Esc</kbd> kapat</span></div>
+  </div>
+  <script src="spotlight.js"></script>
+</body>
+</html>

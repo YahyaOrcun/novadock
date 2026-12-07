@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const on = (channel) => (cb) => {
   const fn = (_e, data) => cb(data);
@@ -50,9 +50,17 @@ contextBridge.exposeInMainWorld('nova', {
     openRecent: (p) => ipcRenderer.invoke('apps:openRecent', p),
     pinExe: (exe) => ipcRenderer.invoke('apps:pinExe', exe),
     unpin: (p) => ipcRenderer.invoke('apps:unpin', p),
-    set: (list) => ipcRenderer.invoke('apps:set', list)
+    set: (list) => ipcRenderer.invoke('apps:set', list),
+    rename: (p, name) => ipcRenderer.invoke('apps:rename', p, name),
+    pickIcon: (p) => ipcRenderer.invoke('apps:pickIcon', p),
+    resetIcon: (p) => ipcRenderer.invoke('apps:resetIcon', p),
+    openWith: (exe, files) => ipcRenderer.invoke('apps:openWith', exe, files),
+    pinPaths: (paths) => ipcRenderer.invoke('apps:pinPaths', paths)
   },
+  // Sürüklenen dosyanın diskteki yolu (Electron 32+ File.path yerine)
+  filePath: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   windows: {
+    onChanged: on('windows:changed'),
     list: () => ipcRenderer.invoke('windows:list'),
     activate: (hwnd, toggle = true) => ipcRenderer.invoke('windows:activate', hwnd, toggle),
     close: (hwnd) => ipcRenderer.invoke('windows:close', hwnd),
@@ -65,5 +73,28 @@ contextBridge.exposeInMainWorld('nova', {
     move: (x, y) => ipcRenderer.invoke('pet:move', x, y),
     save: () => ipcRenderer.invoke('pet:save')
   },
-  notify: (title, body) => ipcRenderer.invoke('notify', title, body)
+  notify: (title, body) => ipcRenderer.invoke('notify', title, body),
+  cmd: (c) => ipcRenderer.invoke('cmd:run', c),
+  spot: {
+    onOpen: on('spot:open'),
+    query: (q) => ipcRenderer.invoke('spot:query', q),
+    run: (id, reveal) => ipcRenderer.invoke('spot:run', id, !!reveal),
+    hide: () => ipcRenderer.invoke('spot:hide')
+  },
+  stack: {
+    list: () => ipcRenderer.invoke('stack:list'),
+    open: (p) => ipcRenderer.invoke('stack:open', p),
+    reveal: (p) => ipcRenderer.invoke('stack:reveal', p),
+    openFolder: () => ipcRenderer.invoke('stack:openFolder'),
+    pickFolder: () => ipcRenderer.invoke('stack:pickFolder'),
+    drag: (p) => ipcRenderer.send('stack:drag', p),
+    onChanged: on('stack:changed')
+  },
+  trash: {
+    info: () => ipcRenderer.invoke('trash:info'),
+    open: () => ipcRenderer.invoke('trash:open'),
+    empty: () => ipcRenderer.invoke('trash:empty'),
+    put: (paths) => ipcRenderer.invoke('trash:put', paths),
+    onChanged: on('trash:changed')
+  }
 });

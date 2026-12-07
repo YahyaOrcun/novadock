@@ -28,7 +28,11 @@ const I = {
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
   logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>',
   restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
-  bolt: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>'
+  bolt: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+  taskview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="5" width="12" height="10" rx="2"/><path d="M8 19h11a2 2 0 0 0 2-2V9"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+  image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/></svg>'
 };
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -58,10 +62,46 @@ function setIgnore(v) {
   ignoring = v;
   api.dock.setIgnoreMouse(v);
 }
+let layout = {}; // son dock:layout (konum, otomatik gizleme, büyütme, simge boyutu)
+
+// ---------------- Otomatik gizleme ----------------
+// Dock ekran kenarının dışına kayar; fare kenara değince geri gelir.
+const autoHide = {
+  hidden: false, hover: false, timer: null,
+  on() { return !!layout.autoHide; },
+  show() {
+    clearTimeout(this.timer);
+    if (!this.hidden) return;
+    this.hidden = false;
+    document.body.classList.remove('dock-hidden');
+  },
+  scheduleHide(delay = 700) {
+    clearTimeout(this.timer);
+    if (!this.on()) return;
+    this.timer = setTimeout(() => {
+      if (openPop || this.hover || widgets.apps.dragIdx != null) return this.scheduleHide();
+      this.hidden = true;
+      hideTip(); magnify.reset();
+      document.body.classList.add('dock-hidden');
+    }, delay);
+  },
+  apply() { if (this.on()) this.scheduleHide(1500); else this.show(); }
+};
+
 document.addEventListener('mousemove', e => {
-  setIgnore(!e.target.closest('.bar, .popover'));
+  const over = !!e.target.closest('.bar, .popover');
+  setIgnore(!over);
+  if (autoHide.on()) {
+    const edge = layout.position === 'top' ? e.clientY <= 3 : e.clientY >= window.innerHeight - 4;
+    autoHide.hover = over || edge;
+    if (autoHide.hover) autoHide.show(); else autoHide.scheduleHide();
+  }
 });
-document.addEventListener('mouseleave', () => setIgnore(true));
+document.addEventListener('mouseleave', () => {
+  setIgnore(true);
+  autoHide.hover = false;
+  autoHide.scheduleHide();
+});
 
 // ---------------- Popover ----------------
 function closePop() {
@@ -69,6 +109,7 @@ function closePop() {
   openPop.el.remove();
   document.querySelectorAll('.w.active, .app.active').forEach(w => w.classList.remove('active'));
   openPop = null;
+  if (!autoHide.hover) autoHide.scheduleHide();
 }
 
 function togglePop(id, anchor, render, width = 300) {
@@ -117,12 +158,43 @@ const widgets = {};
 
 // ---------- Uygulamalar ----------
 // Sabitlenmiş uygulamalar + açık pencereler (Windows görev çubuğu gibi)
+const exeOfGroup = g => g.pinned ? g.pinned.exe : (g.wins[0] && g.wins[0].exe);
+
+// macOS tarzı büyütme: imlece yakın simgeler büyür, komşular yana açılır
+const magnify = {
+  x: null, raf: 0,
+  move(x) {
+    this.x = x;
+    if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.apply(); });
+  },
+  reset() { this.x = null; this.apply(); },
+  apply() {
+    const max = Number(layout.magnify) || 1;
+    const apps = bar.querySelectorAll('.w-apps .app');
+    if (max <= 1.01 || this.x == null || widgets.apps.dragIdx != null) {
+      apps.forEach(a => { a.style.removeProperty('--s'); a.style.removeProperty('--mx'); });
+      return;
+    }
+    const size = (apps[0] && apps[0].offsetWidth) || 40;
+    const range = size * 2.6;
+    apps.forEach(a => {
+      const r = a.getBoundingClientRect(); // ölçek yatayda merkezli, merkez x değişmez
+      const t = Math.max(0, 1 - Math.abs(this.x - (r.left + r.width / 2)) / range);
+      const s = 1 + (max - 1) * t * t * (3 - 2 * t);
+      a.style.setProperty('--s', s.toFixed(3));
+      a.style.setProperty('--mx', ((s - 1) * size / 2).toFixed(1) + 'px');
+    });
+  }
+};
+
 widgets.apps = {
-  pinned: [], sig: '',
+  pinned: [], sig: '', launching: new Map(), dragIdx: null,
   async mount(el) {
     el.className = 'w w-apps';
     this.pinned = await api.apps.list();
     this.sig = '';
+    el.addEventListener('mousemove', e => magnify.move(e.clientX));
+    el.addEventListener('mouseleave', () => magnify.reset());
     await this.update(el);
     timers.push(setInterval(() => this.update(el), 1500));
   },
@@ -131,7 +203,9 @@ widgets.apps = {
     try { wins = await api.windows.list(); } catch {}
     const groups = [];
     for (const p of this.pinned) {
-      { const pw = wins.filter(w => w.exe && w.exe === p.exe); groups.push({ key: 'p:' + p.path, pinned: p, name: p.name, icon: (pw[0] && pw[0].icon) || p.icon, wins: pw }); }
+      const pw = wins.filter(w => w.exe && w.exe === p.exe);
+      // Özel simge seçildiyse pencerenin simgesi yerine onu göster
+      groups.push({ key: 'p:' + p.path, pinned: p, name: p.name, icon: (!p.custom && pw[0] && pw[0].icon) || p.icon, wins: pw });
     }
     const used = new Set(groups.flatMap(g => g.wins.map(w => w.hwnd)));
     const byExe = new Map();
@@ -144,7 +218,14 @@ widgets.apps = {
     const running = [...byExe.values()];
     this.groups = [...groups, ...running];
 
-    const sig = JSON.stringify(this.groups.map(g => [g.key, g.icon ? 1 : 0, g.wins.map(w => [w.hwnd, w.active, w.title])]));
+    // Açılış zıplaması: yeni pencere gelince ya da 8 sn sonra durur
+    const now = Date.now();
+    for (const [key, l] of this.launching) {
+      const g = this.groups.find(x => x.key === key);
+      if (now > l.until || (g && g.wins.length > l.count)) this.launching.delete(key);
+    }
+
+    const sig = JSON.stringify(this.groups.map(g => [g.key, g.icon ? 1 : 0, this.launching.has(g.key), g.wins.map(w => [w.hwnd, w.active, w.title, w.attention])]));
     if (sig === this.sig) return;
     this.sig = sig;
 
@@ -165,24 +246,100 @@ widgets.apps = {
       }
       const d = document.createElement('div');
       const active = g.wins.some(w => w.active);
-      d.className = 'app' + (g.wins.length ? ' running' : '') + (active ? ' focused' : '');
+      const attention = !active && g.wins.some(w => w.attention);
+      d.className = 'app' + (g.wins.length ? ' running' : '') + (active ? ' focused' : '')
+        + (attention ? ' attention' : '') + (this.launching.has(g.key) ? ' launching' : '');
       const n = g.wins.length;
       d.innerHTML = (g.icon ? `<img src="${g.icon}" alt="">` : `<div class="fallback">${esc((g.name || '?')[0].toUpperCase())}</div>`)
         + (n ? `<span class="dots">${'<i></i>'.repeat(Math.min(n, 3))}</span>` : '')
         + (n > 1 ? `<span class="count">${n}</span>` : '');
       d.onmouseenter = () => { if (n) preview.hoverIn(d, g); else showTip(d, g.name); };
       d.onmouseleave = () => { hideTip(); preview.hoverOut(); };
-      d.onclick = () => { hideTip(); preview.cancel(); this.click(g); setTimeout(() => this.update(el), 300); };
+      d.onclick = e => {
+        hideTip(); preview.cancel();
+        if (e.shiftKey) this.newInstance(g); else this.click(g);
+        setTimeout(() => this.update(el), 300);
+      };
+      // Orta tık: yeni pencere (Windows görev çubuğu gibi)
+      d.onmousedown = e => { if (e.button === 1) e.preventDefault(); };
+      d.onauxclick = e => { if (e.button !== 1) return; e.preventDefault(); hideTip(); preview.cancel(); this.newInstance(g); };
       d.oncontextmenu = e => { e.preventDefault(); hideTip(); preview.cancel(); jump.open(d, g, () => this.update(el)); };
+      this.dnd(d, g, this.pinned.indexOf(g.pinned), el);
       el.appendChild(d);
     });
+    magnify.apply();
+  },
+  markLaunch(g) {
+    this.launching.set(g.key, { until: Date.now() + 8000, count: g.wins.length });
+    this.sig = '';
+    this.update(bar.querySelector('.w-apps'));
   },
   click(g) {
-    if (!g.wins.length) return api.apps.launch(g.pinned.path);
+    if (!g.wins.length) { this.markLaunch(g); return api.apps.launch(g.pinned.path); }
     const idx = g.wins.findIndex(w => w.active);
     // Birden çok pencere varsa sıradakine geç, tek pencereyse öne getir / küçült
     const target = g.wins.length > 1 && idx >= 0 ? g.wins[(idx + 1) % g.wins.length] : g.wins[0];
     api.windows.activate(target.hwnd);
+  },
+  newInstance(g) {
+    if (g.pinned) { this.markLaunch(g); return api.apps.launch(g.pinned.path); }
+    const exe = exeOfGroup(g);
+    if (exe) { this.markLaunch(g); api.apps.launchExe(exe); }
+  },
+  // Sürükle-bırak: sabitlenmişleri sırala, dosyayı simgeye bırakınca o uygulamayla aç
+  dnd(d, g, idx, el) {
+    const clear = () => d.classList.remove('drop-before', 'drop-after', 'drop-open');
+    if (g.pinned) {
+      d.draggable = true;
+      d.ondragstart = e => {
+        hideTip(); preview.cancel();
+        this.dragIdx = idx; magnify.reset();
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/x-nova-pin', String(idx));
+        d.classList.add('dragging');
+      };
+      d.ondragend = () => {
+        this.dragIdx = null;
+        el.querySelectorAll('.app').forEach(a => a.classList.remove('dragging', 'drop-before', 'drop-after', 'drop-open'));
+      };
+    }
+    d.ondragover = e => {
+      if (this.dragIdx != null) {
+        if (!g.pinned) return;
+        e.preventDefault(); e.stopPropagation();
+        e.dataTransfer.dropEffect = 'move';
+        const r = d.getBoundingClientRect();
+        const after = e.clientX > r.left + r.width / 2;
+        d.classList.toggle('drop-after', after);
+        d.classList.toggle('drop-before', !after);
+      } else if (e.dataTransfer.types.includes('Files') && exeOfGroup(g)) {
+        e.preventDefault(); e.stopPropagation();
+        e.dataTransfer.dropEffect = 'copy';
+        d.classList.add('drop-open');
+      }
+    };
+    d.ondragleave = clear;
+    d.ondrop = async e => {
+      e.preventDefault(); e.stopPropagation();
+      const after = d.classList.contains('drop-after');
+      clear();
+      if (this.dragIdx != null) {
+        if (!g.pinned || this.dragIdx === idx) return;
+        const list = this.pinned.map(a => ({ name: a.name, path: a.path, iconPath: a.iconPath }));
+        const from = this.dragIdx;
+        const [m] = list.splice(from, 1);
+        let to = idx + (after ? 1 : 0);
+        if (from < to) to--;
+        list.splice(to, 0, m);
+        this.dragIdx = null;
+        this.pinned = await api.apps.set(list);
+        this.sig = '';
+        this.update(el);
+        return;
+      }
+      const files = [...e.dataTransfer.files].map(f => api.filePath(f)).filter(Boolean);
+      if (files.length) { api.apps.openWith(exeOfGroup(g), files); this.markLaunch(g); }
+    };
   }
 };
 
@@ -220,9 +377,15 @@ const jump = {
     }
     html += `<div class="jl-sep"></div><div class="menu jl">
       <button data-a="launch">${g.icon ? `<img src="${g.icon}" alt="">` : '<i class="jl-gap"></i>'}<span>${esc(name)}</span></button>
+      ${n ? `<button data-a="new">${I.plus}<span>Yeni pencere</span></button>` : ''}
       ${exe || g.pinned ? `<button data-a="pin">${pinIcon}<span>${pinned ? "Dock'tan kaldır" : "Dock'a sabitle"}</span></button>` : ''}
       ${n ? `<button data-a="close">${closeIcon}<span>${n > 1 ? `Tüm pencereleri kapat (${n})` : 'Pencereyi kapat'}</span></button>` : ''}
-    </div>`;
+    </div>
+    ${g.pinned ? `<div class="jl-sep"></div><div class="menu jl">
+      <button data-a="rename">${I.edit}<span>Yeniden adlandır</span></button>
+      <button data-a="icon">${I.image}<span>Simgeyi değiştir…</span></button>
+      ${g.pinned.custom ? `<button data-a="resetIcon">${I.restart}<span>Varsayılan simgeye dön</span></button>` : ''}
+    </div>` : ''}`;
     pop.innerHTML = html;
     pop.classList.add('jumplist');
     const done = () => { closePop(); setTimeout(refresh, 400); };
@@ -231,8 +394,17 @@ const jump = {
     const act = pop.querySelectorAll('[data-a]');
     act.forEach(b => b.onclick = async () => {
       const a = b.dataset.a;
+      if (a === 'rename') return this.renderRename(pop, g);
       if (a === 'launch') {
         if (g.pinned) api.apps.launch(g.pinned.path); else api.apps.launchExe(exe);
+      } else if (a === 'new') {
+        widgets.apps.newInstance(g);
+      } else if (a === 'icon') {
+        closePop();
+        api.apps.pickIcon(g.pinned.path);
+        return;
+      } else if (a === 'resetIcon') {
+        await api.apps.resetIcon(g.pinned.path);
       } else if (a === 'pin') {
         if (pinned) await api.apps.unpin(g.pinned ? g.pinned.path : exe);
         else await api.apps.pinExe(exe);
@@ -241,6 +413,17 @@ const jump = {
       }
       done();
     });
+  },
+  renderRename(pop, g) {
+    pop.innerHTML = `<div class="pop-title">Yeniden adlandır</div>
+      <input class="txt" maxlength="60" spellcheck="false" value="${esc(g.pinned.name)}">
+      <div class="btn-row"><button data-x>Vazgeç</button><button data-ok class="primary">Kaydet</button></div>`;
+    const inp = pop.querySelector('input');
+    inp.focus(); inp.select();
+    const save = async () => { await api.apps.rename(g.pinned.path, inp.value); closePop(); };
+    inp.onkeydown = e => { if (e.key === 'Enter') save(); else if (e.key === 'Escape') closePop(); };
+    pop.querySelector('[data-ok]').onclick = save;
+    pop.querySelector('[data-x]').onclick = closePop;
   }
 };
 
@@ -588,9 +771,132 @@ widgets.start = {
     el.style.padding = '0 4px';
     el.innerHTML = `
       <button class="icon-btn big start-btn" data-k="start" title="Başlat">${I.winlogo}</button>
+      <button class="icon-btn" data-k="search" title="Ara (Win+S)">${I.search}</button>
+      <button class="icon-btn" data-k="taskview" title="Görev görünümü ve masaüstleri (Win+Tab)">${I.taskview}</button>
       <button class="icon-btn" data-k="quick" title="Hızlı ayarlar (Wi-Fi, Bluetooth, parlaklık…)">${I.sliders}</button>
       <button class="icon-btn" data-k="notifications" title="Bildirimler ve takvim">${I.bell}</button>`;
-    el.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { closePop(); api.shortcut(b.dataset.k); });
+    el.querySelectorAll('[data-k]').forEach(b => b.onclick = () => {
+      closePop();
+      const k = b.dataset.k;
+      // Arama: Spotlight açıksa onu kullan, sağ tık her zaman Windows araması
+      if (k === 'search' && settings.spotlight && settings.spotlight.hotkey !== 'off') return api.cmd('spotlight');
+      api.shortcut(k);
+    });
+    const s = el.querySelector('[data-k="search"]');
+    s.title = 'Spotlight · Sağ tık: Windows araması';
+    s.oncontextmenu = e => { e.preventDefault(); api.shortcut('search'); };
+  }
+};
+
+// ---------- Yığın (macOS Stacks): İndirilenler klasörü ----------
+const FOLDER_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.9c.6 0 1.1.2 1.5.6L12 7h6.8A2.2 2.2 0 0 1 21 9.2v8.6a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8z"/></svg>';
+const fmtBytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? Math.round(b / 1e3) + ' KB' : (b || 0) + ' B';
+let stackSub = null, trashSub = null;
+
+widgets.stack = {
+  data: null,
+  mount(el) {
+    el.className = 'w w-stack clickable';
+    el.innerHTML = `<div class="stack-ic">${FOLDER_SVG}</div>`;
+    el.onclick = () => { hideTip(); togglePop('stack', el, pop => this.renderPop(pop), 388); };
+    el.oncontextmenu = e => { e.preventDefault(); closePop(); api.stack.openFolder(); };
+    el.onmouseenter = () => { if (!openPop) showTip(el, `${(this.data && this.data.name) || 'İndirilenler'} · Sağ tık: klasörü aç`); };
+    el.onmouseleave = hideTip;
+    if (!stackSub) stackSub = api.stack.onChanged(() => { const e = bar.querySelector('.w-stack'); if (e) this.update(e, true); });
+    this.update(el);
+    timers.push(setInterval(() => this.update(el), 60000));
+  },
+  async update(el, changed) {
+    const prevTop = this.data && this.data.items[0] && this.data.items[0].path;
+    try { this.data = await api.stack.list(); } catch { return; }
+    const top = this.data.items[0];
+    const key = top ? top.path : '';
+    if (el._key !== key) {
+      el._key = key;
+      el.innerHTML = `<div class="stack-ic">${FOLDER_SVG}${top && top.icon ? `<img src="${top.icon}" alt="">` : ''}</div>`;
+    }
+    // Yeni dosya inince Safari'deki gibi zıpla
+    if (changed && top && top.path !== prevTop) { el.classList.remove('bounce'); void el.offsetWidth; el.classList.add('bounce'); }
+    refreshPop('stack');
+  },
+  renderPop(pop) {
+    const d = this.data || { items: [] };
+    pop.innerHTML = `<div class="pop-title">${esc(d.name || 'İndirilenler')} <button id="st-open">Klasörde aç →</button></div>`
+      + (d.items.length
+        ? `<div class="stack-grid">${d.items.map((it, i) => `<div class="st-item" draggable="true" data-i="${i}" title="${esc(it.name)}">
+            <div class="st-ic">${it.icon ? `<img src="${it.icon}" alt="">` : (it.dir ? FOLDER_SVG : '')}</div><span>${esc(it.name)}</span></div>`).join('')}</div>`
+        : `<div class="muted">Klasör boş.</div>`)
+      + (d.total > d.items.length ? `<div class="muted st-more">+${d.total - d.items.length} öğe daha · sürükleyerek dışarı taşıyabilirsin</div>` : `<div class="muted st-more">Dosyaları sürükleyerek dışarı taşıyabilirsin · Sağ tık: klasörde göster</div>`);
+    pop.querySelector('#st-open').onclick = () => { closePop(); api.stack.openFolder(); };
+    pop.querySelectorAll('.st-item').forEach(n => {
+      const it = d.items[+n.dataset.i];
+      n.onclick = () => { closePop(); api.stack.open(it.path); };
+      n.oncontextmenu = e => { e.preventDefault(); closePop(); api.stack.reveal(it.path); };
+      n.ondragstart = e => { e.preventDefault(); api.stack.drag(it.path); };
+    });
+  }
+};
+
+// ---------- Çöp Kutusu (macOS gibi dock'un ucunda) ----------
+const TRASH_SVG = full => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M4 7h16M9.5 7V4.8h5V7"/><path d="M6 7l1 12.2A1.8 1.8 0 0 0 8.8 21h6.4a1.8 1.8 0 0 0 1.8-1.8L18 7"/>
+  ${full ? '<path d="M9 10.5l1.2 1.6L9.6 14M12.8 10.2l-.6 2.3 1.4 1.5M14.6 11.6l.4 2.6" stroke-width="1.3"/><path d="M8.6 7l1.6-2.6 2.6 1.2L14.6 4l1.2 3" stroke-width="1.3"/>' : '<path d="M10 11v6M14 11v6"/>'}</svg>`;
+
+widgets.trash = {
+  info: null,
+  mount(el) {
+    el.className = 'w w-trash clickable';
+    el.onclick = () => { closePop(); hideTip(); api.trash.open(); };
+    el.oncontextmenu = e => { e.preventDefault(); hideTip(); togglePop('trash', el, pop => this.renderPop(pop), 250); };
+    el.onmouseenter = () => { if (!openPop) showTip(el, this.tipText()); };
+    el.onmouseleave = hideTip;
+    // Dosya bırak: çöpe at · Sabitlenmiş simge bırak: dock'tan kaldır
+    el.ondragover = e => {
+      if (widgets.apps.dragIdx != null || e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); el.classList.add('drop'); }
+    };
+    el.ondragleave = () => el.classList.remove('drop');
+    el.ondrop = async e => {
+      e.preventDefault(); e.stopPropagation();
+      el.classList.remove('drop');
+      if (widgets.apps.dragIdx != null) {
+        const p = widgets.apps.pinned[widgets.apps.dragIdx];
+        widgets.apps.dragIdx = null;
+        if (p) await api.apps.unpin(p.path);
+        return;
+      }
+      const paths = [...e.dataTransfer.files].map(f => api.filePath(f)).filter(Boolean);
+      if (paths.length) await api.trash.put(paths);
+      this.update(el);
+    };
+    if (!trashSub) trashSub = api.trash.onChanged(() => { const e = bar.querySelector('.w-trash'); if (e) this.update(e); });
+    this.update(el);
+    timers.push(setInterval(() => this.update(el), 5000));
+  },
+  tipText() {
+    const i = this.info;
+    return i && i.count ? `Çöp Kutusu · ${i.count} öğe (${fmtBytes(i.bytes)})` : 'Çöp Kutusu · boş';
+  },
+  async update(el) {
+    const before = JSON.stringify(this.info);
+    try { this.info = await api.trash.info(); } catch {}
+    const full = !!(this.info && this.info.count);
+    if (el && el._full !== full) { el._full = full; el.innerHTML = TRASH_SVG(full); el.classList.toggle('full', full); }
+    if (JSON.stringify(this.info) !== before) refreshPop('trash'); // onay adımını boşuna sıfırlama
+  },
+  renderPop(pop, confirm) {
+    const i = this.info || { count: 0, bytes: 0 };
+    pop.innerHTML = `<div class="menu">
+      <button data-t="open">${TRASH_SVG(i.count)}<span>Çöp Kutusunu aç</span></button>
+      ${i.count ? `<button data-t="empty" class="danger ${confirm ? 'confirm' : ''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg><span>${confirm ? 'Emin misin? Geri alınamaz' : `Boşalt (${i.count} öğe · ${fmtBytes(i.bytes)})`}</span></button>` : '<div class="empty-hint" style="padding:8px 12px">Çöp Kutusu boş</div>'}
+    </div>`;
+    pop.querySelector('[data-t="open"]').onclick = () => { closePop(); api.trash.open(); };
+    const em = pop.querySelector('[data-t="empty"]');
+    if (em) em.onclick = async () => {
+      if (!confirm) return this.renderPop(pop, true);
+      closePop();
+      await api.trash.empty();
+      this.update(bar.querySelector('.w-trash'));
+    };
   }
 };
 
@@ -747,6 +1053,15 @@ widgets.power = {
   }
 };
 
+// ---------- Masaüstünü göster (en sağdaki ince şerit, Windows gibi) ----------
+widgets.desktop = {
+  mount(el) {
+    el.className = 'w w-desk';
+    el.title = 'Masaüstünü göster';
+    el.onclick = () => { closePop(); api.shortcut('desktop'); };
+  }
+};
+
 // ---------- Ayarlar düğmesi (her zaman sonda) ----------
 function settingsButton() {
   const el = document.createElement('div');
@@ -769,11 +1084,16 @@ function settingsButton() {
 
 // ================= Kurulum =================
 function applyLayout(l) {
+  layout = l;
   document.body.dataset.style = l.style;
   document.body.dataset.position = l.position;
   document.body.dataset.layout = l.layout;
+  document.body.dataset.magnify = Number(l.magnify) > 1.01 ? 'on' : 'off';
   document.documentElement.style.setProperty('--h', l.height + 'px');
   document.documentElement.style.setProperty('--m', l.margin + 'px');
+  document.documentElement.style.setProperty('--icon', (l.iconSize || 28) + 'px');
+  autoHide.apply();
+  magnify.apply();
 }
 
 function build() {
@@ -781,19 +1101,30 @@ function build() {
   closePop();
   bar.innerHTML = '';
   const enabled = settings.widgets.filter(w => w.enabled && widgets[w.id]);
-  for (const w of enabled) {
-    const el = document.createElement('div');
-    bar.appendChild(el);
-    widgets[w.id].mount(el);
-  }
+  const mount = id => { const el = document.createElement('div'); bar.appendChild(el); widgets[id].mount(el); };
+  for (const w of enabled) if (w.id !== 'desktop') mount(w.id);
   bar.appendChild(settingsButton());
+  if (enabled.some(w => w.id === 'desktop')) mount('desktop');
 }
+
+// Dock'un boş bir yerine .exe / kısayol bırakınca sabitle
+bar.addEventListener('dragover', e => {
+  if (widgets.apps.dragIdx == null && e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'link'; }
+});
+bar.addEventListener('drop', async e => {
+  if (widgets.apps.dragIdx != null) return;
+  e.preventDefault();
+  const paths = [...e.dataTransfer.files].map(f => api.filePath(f)).filter(Boolean);
+  if (paths.length) await api.apps.pinPaths(paths);
+});
 
 async function init() {
   settings = await api.settings.get();
   applyLayout({ ...settings, margin: settings.layout === 'pill' ? 8 : 0 });
   build();
   api.dock.onLayout(applyLayout);
+  // Shell hook: pencere açılıp kapanınca beklemeden güncelle
+  api.windows.onChanged(() => { const el = bar.querySelector('.w-apps'); if (el) widgets.apps.update(el); });
   api.settings.onChange(s => {
     const rebuild = JSON.stringify([s.widgets, s.pinnedApps, s.spotify, s.ai]) !== JSON.stringify([settings.widgets, settings.pinnedApps, settings.spotify, settings.ai]);
     settings = s;

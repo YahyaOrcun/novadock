@@ -58,11 +58,19 @@ function init() {
       SetForegroundWindow: user32.func('bool __stdcall SetForegroundWindow(intptr_t hWnd)'),
       BringWindowToTop: user32.func('bool __stdcall BringWindowToTop(intptr_t hWnd)'),
       PostMessageW: user32.func('bool __stdcall PostMessageW(intptr_t hWnd, uint32_t msg, uintptr_t wParam, intptr_t lParam)'),
+      RegisterShellHookWindow: user32.func('bool __stdcall RegisterShellHookWindow(intptr_t hWnd)'),
+      DeregisterShellHookWindow: user32.func('bool __stdcall DeregisterShellHookWindow(intptr_t hWnd)'),
+      RegisterWindowMessageW: user32.func('uint32_t __stdcall RegisterWindowMessageW(str16 name)'),
       OpenProcess: kernel32.func('intptr_t __stdcall OpenProcess(uint32_t access, bool inherit, uint32_t pid)'),
       QueryFullProcessImageNameW: kernel32.func('bool __stdcall QueryFullProcessImageNameW(intptr_t h, uint32_t flags, void *buf, void *size)'),
       CloseHandle: kernel32.func('bool __stdcall CloseHandle(intptr_t h)'),
       DwmGetWindowAttribute: dwmapi.func('long __stdcall DwmGetWindowAttribute(intptr_t hwnd, uint32_t attr, void *out, uint32_t size)')
     });
+    // Çöp Kutusu durumu
+    try {
+      k.SHQUERYRBINFO = koffi.struct('SHQUERYRBINFO', { cbSize: 'uint32_t', i64Size: 'int64_t', i64NumItems: 'int64_t' });
+      k.SHQueryRecycleBinW = shell32.func('long __stdcall SHQueryRecycleBinW(str16 root, _Inout_ SHQUERYRBINFO *info)');
+    } catch {}
     // Dosya türünün varsayılan uygulaması
     try {
       const shlwapi = koffi.load('shlwapi.dll');
@@ -187,7 +195,11 @@ function setTaskbarState(state) {
   k.SHAppBarMessage(ABM_SETSTATE, abd(taskbarHwnd(), { lParam: state }));
 }
 
-/** mode: 'none' | 'autohide' | 'hide' */
+/**
+ * mode: 'none' | 'autohide' | 'hide'
+ * Dock sadece ana ekranda olduğu için "Tamamen gizle" yalnızca ana ekranın görev çubuğunu gizler;
+ * ikinci ekranlardaki görev çubukları açık kalır (yoksa o ekranlar çubuksuz kalıyordu).
+ */
 function applyTaskbarMode(mode, originalState) {
   if (!init()) return;
   const tb = taskbarHwnd();
@@ -197,7 +209,7 @@ function applyTaskbarMode(mode, originalState) {
   } else if (originalState != null) {
     setTaskbarState(originalState);
   }
-  for (const h of allTaskbars()) k.ShowWindow(h, mode === 'hide' ? SW_HIDE : SW_SHOW);
+  for (const h of allTaskbars()) k.ShowWindow(h, mode === 'hide' && h === tb ? SW_HIDE : SW_SHOW);
 }
 
 // Ana ve ikincil ekranlardaki tüm görev çubukları
@@ -217,7 +229,8 @@ function allTaskbars() {
 /** "Tamamen gizle" modunda Windows görev çubuğu kendiliğinden geri gelirse tekrar gizler */
 function enforceHidden() {
   if (!init()) return;
-  for (const h of allTaskbars()) if (k.IsWindowVisible(h)) k.ShowWindow(h, SW_HIDE);
+  const h = taskbarHwnd();
+  if (h && k.IsWindowVisible(h)) k.ShowWindow(h, SW_HIDE);
 }
 
 function restoreTaskbar(originalState) {
@@ -242,7 +255,9 @@ const SHORTCUTS = {
   start: [0x5B],               // Win
   quick: [0x5B, 0x41],         // Win + A (hızlı ayarlar)
   notifications: [0x5B, 0x4E], // Win + N (bildirimler)
-  desktop: [0x5B, 0x44]        // Win + D (masaüstünü göster)
+  desktop: [0x5B, 0x44],       // Win + D (masaüstünü göster)
+  search: [0x5B, 0x53],        // Win + S (arama)
+  taskview: [0x5B, 0x09]       // Win + Tab (görev görünümü)
 };
 function shortcut(name) {
   if (!init()) return false;
@@ -250,6 +265,22 @@ function shortcut(name) {
   if (!keys) return false;
   for (const vk of keys) k.keybd_event(vk, 0, 0, 0);
   for (const vk of [...keys].reverse()) k.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+  return true;
+}
+
+// ---------- Çöp Kutusu ----------
+/** { count, bytes } — tüm sürücülerdeki Çöp Kutusu */
+function trashInfo() {
+  if (!init() || !k.SHQueryRecycleBinW) return null;
+  const info = { cbSize: k.koffi.sizeof(k.SHQUERYRBINFO), i64Size: 0, i64NumItems: 0 };
+  if (k.SHQueryRecycleBinW(null, info) !== 0) return null;
+  return { count: Number(info.i64NumItems), bytes: Number(info.i64Size) };
+}
+
+// ---------- Ekranı kapat (monitör güç tasarrufu) ----------
+function displayOff() {
+  if (!init()) return false;
+  k.PostMessageW(0xFFFF, 0x0112, 0xF170, 2); // HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, kapalı
   return true;
 }
 
@@ -315,7 +346,9 @@ function listWindows() {
       if (!title || title === 'Program Manager') return true;
       const pid = pidOf(hwnd);
       if (pid === ownPid) return true;
-      out.push({ hwnd: Number(hwnd), title, exe: exeOf(pid), minimized: !!k.IsIconic(hwnd), active: Number(hwnd) === lastForeground });
+      const id = Number(hwnd);
+      if (id === lastForeground) attention.delete(id);
+      out.push({ hwnd: id, title, exe: exeOf(pid), minimized: !!k.IsIconic(hwnd), active: id === lastForeground, attention: attention.has(id) });
     } catch {}
     return true;
   }, 0);
@@ -337,6 +370,41 @@ function activateWindow(hwnd, toggle = true) {
   k.SetForegroundWindow(hwnd);
   k.BringWindowToTop(hwnd);
   lastForeground = hwnd;
+}
+
+// ---------- Shell hook: pencere açıldı/kapandı/öne geldi/dikkat istiyor ----------
+// Görev çubuğunun kullandığı bildirimler. Böylece dock, yoklamayı beklemeden anında güncellenir
+// ve dikkat isteyen (yanıp sönen) pencereler işaretlenir.
+const HSHELL_WINDOWCREATED = 1, HSHELL_WINDOWDESTROYED = 2, HSHELL_WINDOWACTIVATED = 4,
+  HSHELL_REDRAW = 6, HSHELL_RUDEAPPACTIVATED = 0x8004, HSHELL_FLASH = 0x8006;
+const attention = new Set();
+let shellHooked = null; // { win, hWnd, msg }
+
+const bufNum = b => Number(b.length >= 8 ? b.readBigUInt64LE(0) : b.readUInt32LE(0));
+
+/** onChange(): pencere listesi değişti, yeniden çiz */
+function hookShell(win, onChange) {
+  if (!init() || shellHooked) return false;
+  const hWnd = hwndOf(win);
+  const msg = k.RegisterWindowMessageW('SHELLHOOK');
+  if (!msg || !k.RegisterShellHookWindow(hWnd)) return false;
+  win.hookWindowMessage(msg, (wParam, lParam) => {
+    const code = bufNum(wParam) & 0xFFFF;
+    const h = bufNum(lParam);
+    if (code === HSHELL_FLASH) attention.add(h);
+    else if (code === HSHELL_WINDOWACTIVATED || code === HSHELL_RUDEAPPACTIVATED) attention.delete(h);
+    else if (code === HSHELL_WINDOWDESTROYED) attention.delete(h);
+    if ([HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, HSHELL_WINDOWACTIVATED, HSHELL_RUDEAPPACTIVATED, HSHELL_FLASH, HSHELL_REDRAW].includes(code)) onChange(code);
+  });
+  shellHooked = { win, hWnd, msg };
+  return true;
+}
+
+function unhookShell() {
+  if (!k || !shellHooked) return;
+  try { k.DeregisterShellHookWindow(shellHooked.hWnd); } catch {}
+  try { shellHooked.win.unhookWindowMessage(shellHooked.msg); } catch {}
+  shellHooked = null;
 }
 
 /** Pencereye kapanma isteği gönderir (kaydedilmemiş iş varsa uygulama kendisi sorar) */
@@ -403,4 +471,4 @@ function windowIcon(hwnd) {
   return out;
 }
 
-module.exports = { isWin, shortcut, assocExe, enforceHidden, listWindows, activateWindow, closeWindow, windowIcon, reserve, release, getTaskbarState, applyTaskbarMode, restoreTaskbar, mediaKey };
+module.exports = { isWin, hookShell, unhookShell, trashInfo, displayOff, shortcut, assocExe, enforceHidden, listWindows, activateWindow, closeWindow, windowIcon, reserve, release, getTaskbarState, applyTaskbarMode, restoreTaskbar, mediaKey };

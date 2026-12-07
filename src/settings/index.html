@@ -14,11 +14,12 @@
       <a data-s="look"><i>◐</i>Görünüm</a>
       <a data-s="widgets"><i>▦</i>Widget'lar</a>
       <a data-s="apps"><i>⬚</i>Uygulamalar</a>
+      <a data-s="mac"><i>⌘</i>Spotlight ve köşeler</a>
       <a data-s="spotify"><i>♫</i>Spotify</a>
       <a data-s="ai"><i>✦</i>AI Kullanımı</a>
       <a data-s="pet"><i>🐾</i>Evcil hayvan</a>
     </nav>
-    <div class="side-foot">v0.3.0</div>
+    <div class="side-foot">v0.5.0</div>
   </aside>
 
   <main id="main">
@@ -38,6 +39,10 @@
         <div class="item">
           <div><b>Ekranda yer ayır</b><span>Açıkken büyütülmüş pencereler dock'un altına girmez, tıpkı görev çubuğu gibi.</span></div>
           <label class="sw"><input type="checkbox" data-bind="reserveSpace"><i></i></label>
+        </div>
+        <div class="item">
+          <div><b>Dock'u otomatik gizle</b><span>Kullanılmazken dock ekranın kenarına çekilir, fareyi en alt (ya da en üst) kenara götürünce kayarak çıkar.</span></div>
+          <label class="sw"><input type="checkbox" data-bind="autoHide"><i></i></label>
         </div>
         <div class="item">
           <div><b>Windows görev çubuğu</b><span>NovaDock çalışırken Windows'un kendi görev çubuğu ne yapsın? "Otomatik gizle"de fare en alt kenara değince görev çubuğu açılır; bunu istemiyorsan "Tamamen gizle"yi seç. Çıkınca eski haline döner.</span></div>
@@ -76,6 +81,14 @@
           <div><b>Yükseklik</b><span><output id="h-out">56</output> px</span></div>
           <input type="range" min="44" max="72" step="2" data-bind="height" class="range">
         </div>
+        <div class="item">
+          <div><b>Simge boyutu</b><span><output id="icon-out">28</output> px</span></div>
+          <input type="range" min="20" max="36" step="2" data-bind="iconSize" class="range">
+        </div>
+        <div class="item">
+          <div><b>Büyütme efekti</b><span>Farenin altındaki uygulama simgeleri büyür: <output id="mag-out">1.5×</output></span></div>
+          <input type="range" min="1" max="2" step="0.1" data-bind="magnify" class="range">
+        </div>
       </div>
     </section>
 
@@ -89,7 +102,7 @@
     <!-- UYGULAMALAR -->
     <section data-s="apps">
       <h1>Uygulamalar</h1>
-      <p class="lead">Dock'a sabitlenmiş uygulamalar. Simgeye tıklayınca açılır.</p>
+      <p class="lead">Dock'a sabitlenmiş uygulamalar. Simgeye tıklayınca açılır, orta tıkla ya da Shift+tıkla yeni pencere açılır. Dock'ta simgeleri sürükleyerek sıralayabilir, sağ tıkla adını ve simgesini değiştirebilirsin. Dock'a bir .exe ya da kısayol bırakırsan sabitlenir; simgenin üstüne dosya bırakırsan o uygulamayla açılır.</p>
       <div class="group" style="margin-bottom:16px">
         <div class="item">
           <div><b>Açık pencereleri göster</b><span>Çalışan uygulamalar Windows görev çubuğundaki gibi dock'ta görünür. Tıklayınca öne gelir, tekrar tıklayınca küçülür.</span></div>
@@ -101,6 +114,50 @@
         <button class="btn" id="app-import">Görev çubuğundakileri içe aktar</button>
       </div>
       <div class="group" id="app-list"></div>
+    </section>
+
+    <!-- SPOTLIGHT VE KÖŞELER -->
+    <section data-s="mac">
+      <h1>Spotlight ve köşeler</h1>
+      <p class="lead">macOS'tan alınan kısayollar: hızlı arama, etkin köşeler, Yığın ve Çöp Kutusu.</p>
+
+      <h3>Spotlight</h3>
+      <div class="group">
+        <div class="item">
+          <div><b>Kısayol</b><span>Uygulama, Store uygulaması, dosya, Windows ayarı ve komut arar. İşlem yazarsan hesaplar (ör. <code>1250*0,18</code>), Enter sonucu kopyalar. Sık açtıkların öne gelir.</span></div>
+          <div class="seg" data-bind="spotlight.hotkey">
+            <button data-v="Alt+Space">Alt + Boşluk</button><button data-v="Control+Space">Ctrl + Boşluk</button><button data-v="off">Kapalı</button>
+          </div>
+        </div>
+        <div class="item">
+          <div><b>Dock'u gizle / göster</b><span>Klavyeden dock'u anında gizleyip geri getirir.</span></div>
+          <div class="seg" data-bind="toggleHotkey">
+            <button data-v="Control+Alt+D">Ctrl + Alt + D</button><button data-v="off">Kapalı</button>
+          </div>
+        </div>
+      </div>
+
+      <h3>Etkin köşeler</h3>
+      <div class="group">
+        <div class="item col"><div><span>Fareyi ekranın bir köşesine götürünce seçtiğin eylem çalışır. Tam ekran oyun ve videolarda devre dışıdır.</span></div></div>
+        <div class="item"><div><b>Sol üst</b></div><select class="sel" data-bind="hotCorners.tl"></select></div>
+        <div class="item"><div><b>Sağ üst</b></div><select class="sel" data-bind="hotCorners.tr"></select></div>
+        <div class="item"><div><b>Sol alt</b></div><select class="sel" data-bind="hotCorners.bl"></select></div>
+        <div class="item"><div><b>Sağ alt</b></div><select class="sel" data-bind="hotCorners.br"></select></div>
+      </div>
+
+      <h3>Yığın</h3>
+      <div class="group">
+        <div class="item">
+          <div><b>Klasör</b><span id="stack-folder">İndirilenler</span></div>
+          <div class="inline">
+            <button class="btn" id="stack-pick">Klasör seç</button>
+            <button class="btn" id="stack-reset">İndirilenler</button>
+          </div>
+        </div>
+        <div class="item col"><div><span>Dock'taki klasöre tıklayınca son dosyalar açılır. Dosyaları oradan masaüstüne, e-postaya ya da başka bir klasöre sürükleyebilirsin. Yeni bir dosya inince simge zıplar.</span>
+          <span>🗑 <b>Çöp Kutusu:</b> Üstüne dosya bırakınca çöpe atar, sabitlenmiş bir uygulamayı bırakınca dock'tan kaldırır. Sağ tıkla boşaltılır.</span></div></div>
+      </div>
     </section>
 
     <!-- SPOTIFY -->
